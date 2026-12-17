@@ -9,8 +9,7 @@
         historyStorageKey: "g_automation_logs",
         historyLimit: 500,
         rootId: "g-automation-root",
-        supabaseScriptUrl: "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2",
-        templatesFile: "PL.json"
+        supabaseScriptUrl: "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"
     });
 
     // Utilidades comunes de DOM, red, fechas, eventos y portapapeles.
@@ -2984,22 +2983,56 @@
             }
         }
 
+        async function loadTemplatesFromSupabase(client) {
+            const result = await client.from("plantillas")
+                .select("orden,categoria,grupo,nombre,que_dice_cliente,pruebas_realizadas,diagnostico,solucion")
+                .eq("activo", true)
+                .order("orden", { ascending: true });
+            const rows = DataClient.assertSuccess(result);
+            if (!Array.isArray(rows) || !rows.length) {
+                throw new TypeError("La tabla public.plantillas no contiene registros activos válidos.");
+            }
+            const templates = {};
+            rows.forEach(row => {
+                const category = String(row.categoria || "").trim();
+                const group = String(row.grupo || "").trim();
+                const name = String(row.nombre || "").trim();
+                if (!category || !group || !name) return;
+                if (!templates[category]) templates[category] = {};
+                if (!templates[category][group]) templates[category][group] = {};
+                templates[category][group][name] = [
+                    String(row.que_dice_cliente ?? "N/A"),
+                    String(row.pruebas_realizadas ?? "N/A"),
+                    String(row.diagnostico ?? "N/A"),
+                    String(row.solucion ?? "N/A")
+                ];
+            });
+            if (!Object.keys(templates).length) {
+                throw new TypeError("La tabla public.plantillas no contiene plantillas válidas.");
+            }
+            return templates;
+        }
+
         async function start() {
             const text = Extractor.pageText();
             state.services = Extractor.getInternetServices(text);
             state.agentId = Identity.getAgentId();
             try {
-                state.templates = await Core.fetchJson(CONFIG.templatesFile);
-                if (!state.templates || typeof state.templates !== "object" || Array.isArray(state.templates)) {
-                    throw new TypeError("PL.json no contiene un objeto de plantillas válido.");
-                }
+                state.db = await DataClient.createClient();
             } catch (error) {
-                console.error("Error cargando PL.json.", error);
+                console.error("Supabase no está disponible.", error);
+            }
+
+            if (state.db) {
+                try {
+                    state.templates = await loadTemplatesFromSupabase(state.db);
+                } catch (error) {
+                    console.error("Error cargando plantillas desde public.plantillas.", error);
+                }
             }
 
             if (state.agentId) {
-                try {
-                    state.db = await DataClient.createClient();
+                if (state.db) {
                     try {
                         const result = await state.db.from("g_usuarios_roles")
                             .select("rol,supervisor_nombre")
@@ -3020,8 +3053,6 @@
                         if (state.isAdmin) state.supervisorAssignments = null;
                         console.warn("No se pudo verificar el rol del agente; se usará la vista individual de rellamadas.", error);
                     }
-                } catch (error) {
-                    console.error("Supabase no está disponible.", error);
                 }
             } else {
                 console.warn("No se identificó un agente; se deshabilitarán las funciones en la nube.");
